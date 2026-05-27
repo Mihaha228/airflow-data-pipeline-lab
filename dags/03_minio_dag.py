@@ -17,42 +17,44 @@ dag = DAG(
     dag_id='03_extract_from_minio',
     default_args=default_args,
     description='Выгрузка данных из MinIO (S3) в DWH',
-    schedule_interval='0 */2 * * *',  # каждые 2 часа
+    schedule_interval='0 */2 * * *',
     start_date=datetime(2024, 1, 1),
     catchup=False,
     tags=['minio', 's3', 'source3']
 )
 
+
 def extract_from_minio(**context):
-    """Извлечение CSV-файла из MinIO"""
+    """Чтение CSV-файла из MinIO и передача данных через XCom"""
     s3_hook = S3Hook(aws_conn_id='minio_connection')
-    
-    # Получаем файл из бакета
+
     obj = s3_hook.get_key(key='products.csv', bucket_name='raw-data')
-    
+
     if obj is None:
-        logging.warning("Файл products.csv не найден в MinIO")
+        logging.warning('Файл products.csv не найден в бакете raw-data')
         return 0
-    
-    # Читаем CSV
+
     content = obj.get()['Body'].read().decode('utf-8')
     df = pd.read_csv(io.StringIO(content))
-    
+
     context['task_instance'].xcom_push(key='products_data', value=df.to_dict('records'))
-    
-    logging.info(f"✅ Извлечено {len(df)} продуктов из MinIO")
+
+    logging.info('Прочитано %d строк из products.csv', len(df))
     return len(df)
 
+
 def load_to_dwh(**context):
-    """Загрузка данных в DWH"""
-    products_data = context['task_instance'].xcom_pull(key='products_data', task_ids='extract_minio')
-    
+    """Загрузка продуктов из MinIO в сырой слой DWH"""
+    products_data = context['task_instance'].xcom_pull(
+        key='products_data', task_ids='extract_minio'
+    )
+
     if not products_data:
-        logging.info("Нет данных для загрузки")
+        logging.info('Данных для загрузки нет')
         return
-    
+
     dwh_hook = PostgresHook(postgres_conn_id='dwh_connection')
-    
+
     for product in products_data:
         sql = """
             INSERT INTO raw.minio_products (product_id, product_name, price, category, load_date)
@@ -69,14 +71,17 @@ def load_to_dwh(**context):
             product['category'],
             datetime.now().date()
         ))
-    
+
     log_sql = """
         INSERT INTO mart.load_log (dag_name, source_name, rows_loaded, status)
         VALUES (%s, %s, %s, %s)
     """
-    dwh_hook.run(log_sql, parameters=('03_extract_from_minio', 'MinIO', len(products_data), 'SUCCESS'))
-    
-    logging.info(f"✅ Загружено {len(products_data)} продуктов в DWH")
+    dwh_hook.run(log_sql, parameters=(
+        '03_extract_from_minio', 'MinIO', len(products_data), 'SUCCESS'
+    ))
+
+    logging.info('Загружено %d продуктов в DWH', len(products_data))
+
 
 extract_task = PythonOperator(
     task_id='extract_minio',
