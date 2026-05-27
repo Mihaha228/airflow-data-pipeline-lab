@@ -45,7 +45,12 @@ def extract_incremental_users(**context):
     else:
         new_max_ts = last_loaded
     
-    context['task_instance'].xcom_push(key='users_data', value=df.to_dict('records'))
+    # Конвертируем Timestamp в строки для XCom (JSON-сериализация)
+    records = df.to_dict('records')
+    for r in records:
+        if hasattr(r.get('updated_at'), 'isoformat'):
+            r['updated_at'] = r['updated_at'].isoformat()
+    context['task_instance'].xcom_push(key='users_data', value=records)
     context['task_instance'].xcom_push(key='last_loaded_ts', value=str(new_max_ts))
     
     logging.info(f"✅ Извлечено {len(df)} новых/изменённых пользователей")
